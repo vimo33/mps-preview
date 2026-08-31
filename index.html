@@ -64,23 +64,49 @@ async function payload() {
   return blob;
 }
 
+// Remembered for the tab, not for the machine. The whole complaint is that a refresh
+// asked again; sessionStorage survives reload and navigation and is dropped the moment
+// the tab closes, so a shared or borrowed laptop does not keep the key afterwards.
+// Every access is wrapped: private windows and locked-down profiles throw on read.
+const KEY = 'mps.preview.k';
+const remember = (v) => { try { sessionStorage.setItem(KEY, v); } catch {} };
+const recall = () => { try { return sessionStorage.getItem(KEY); } catch { return null; } };
+const forget = () => { try { sessionStorage.removeItem(KEY); } catch {} };
+
+async function unlock(candidate, silent) {
+  const raw = await payload();
+  say('Decrypting…');
+  const salt = raw.slice(0, 16), iv = raw.slice(16, 28), ct = raw.slice(28);
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(candidate), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: 250000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
+  );
+  // AES-GCM is authenticated, so a wrong password throws here rather than yielding
+  // plausible rubbish. That is the whole error path.
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+  remember(candidate);
+  const html = new TextDecoder().decode(plain);
+  document.open(); document.write(html); document.close();
+}
+
+// A remembered password can go stale — rotating it re-encrypts the payload — so a failure
+// here drops it and falls back to the form rather than looping.
+(async () => {
+  const saved = recall();
+  if (!saved) return;
+  f.hidden = true;
+  say('Opening…');
+  try { await unlock(saved, true); }
+  catch { forget(); f.hidden = false; say(''); pw.focus(); }
+})();
+
 f.addEventListener('submit', async (e) => {
   e.preventDefault();
   go.disabled = true;
   try {
     const raw = await payload();
-    say('Decrypting…');
-    const salt = raw.slice(0, 16), iv = raw.slice(16, 28), ct = raw.slice(28);
-    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw.value), 'PBKDF2', false, ['deriveKey']);
-    const key = await crypto.subtle.deriveKey(
-      { name: 'PBKDF2', salt, iterations: 250000, hash: 'SHA-256' },
-      base, { name: 'AES-GCM', length: 256 }, false, ['decrypt'],
-    );
-    // AES-GCM is authenticated, so a wrong password throws here rather than yielding
-    // plausible rubbish. That is the whole error path.
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
-    const html = new TextDecoder().decode(plain);
-    document.open(); document.write(html); document.close();
+    await unlock(pw.value, false);
   } catch (err) {
     say(blob ? 'That password does not open it.' : 'Could not load the file — try reloading.', true);
     go.disabled = false;
